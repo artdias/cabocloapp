@@ -360,6 +360,10 @@ export default function CabocloAgroCRM() {
   const estoqueNomeRef = useRef<HTMLInputElement>(null);
   const estoqueQtdRef = useRef<HTMLInputElement>(null);
   const estoquePrecoRef = useRef<HTMLInputElement>(null);
+  const [erroEntradaEstoque, setErroEntradaEstoque] = useState<string | null>(null);
+  const entradaQtdRef = useRef<HTMLInputElement>(null);
+  const [erroPivo, setErroPivo] = useState<string | null>(null);
+  const pivoNomeRef = useRef<HTMLInputElement>(null);
 
   // Estado do Estoque, Pivôs e Sub-abas de Pedidos
   const [estoque, setEstoque] = useState<ItemEstoque[]>(isSupabaseConfigured ? [] : DEMO_ESTOQUE);
@@ -1382,7 +1386,7 @@ export default function CabocloAgroCRM() {
 
   // Funções de Criação de Pedido com Cliente + Itens do Estoque
   const adicionarLinhaItemPedido = () => {
-    const itemPadrao = estoque[0]?.id || 'est-1';
+    const itemPadrao = (estoque.find((e) => e.quantidade_disponivel > 0) || estoque[0])?.id || 'est-1';
     setNovoPedidoForm((prev) => ({
       ...prev,
       itens: [...prev.itens, { estoqueId: itemPadrao, quantidade: '1' }],
@@ -1519,13 +1523,44 @@ export default function CabocloAgroCRM() {
     }
 
     let primeiroIndiceItemInvalido: number | null = null;
+    const totalPorProduto: Record<string, number> = {};
+    novoPedidoForm.itens.forEach((itemForm) => {
+      const q = parseFloat(String(itemForm.quantidade || '').replace(',', '.'));
+      if (!isNaN(q) && q > 0 && itemForm.estoqueId) {
+        totalPorProduto[itemForm.estoqueId] = (totalPorProduto[itemForm.estoqueId] || 0) + q;
+      }
+    });
+
     novoPedidoForm.itens.forEach((itemForm, idx) => {
-      const q = parseFloat(itemForm.quantidade);
-      if (!itemForm.quantidade || !itemForm.quantidade.trim() || isNaN(q) || q <= 0) {
+      const prod = estoque.find((e) => e.id === itemForm.estoqueId);
+      const q = parseFloat(String(itemForm.quantidade || '').replace(',', '.'));
+
+      if (!prod) {
+        novosErrosP[`item_${idx}`] = 'Selecione um produto válido do estoque';
+        if (primeiroIndiceItemInvalido === null) {
+          primeiroIndiceItemInvalido = idx;
+          faltantesP.push(`Produto do Item #${idx + 1}`);
+        }
+      } else if (prod.quantidade_disponivel <= 0) {
+        novosErrosP[`item_${idx}`] = `Produto "${prod.nome}" está com estoque zerado`;
+        if (primeiroIndiceItemInvalido === null) {
+          primeiroIndiceItemInvalido = idx;
+          faltantesP.push(`Estoque zerado em ${prod.nome}`);
+        }
+      } else if (!itemForm.quantidade || !itemForm.quantidade.trim() || isNaN(q) || q <= 0) {
         novosErrosP[`item_${idx}`] = 'Informe uma quantidade maior que zero';
         if (primeiroIndiceItemInvalido === null) {
           primeiroIndiceItemInvalido = idx;
           faltantesP.push(`Quantidade do Item #${idx + 1}`);
+        }
+      } else {
+        const totalSolicitado = totalPorProduto[itemForm.estoqueId] || q;
+        if (totalSolicitado > prod.quantidade_disponivel) {
+          novosErrosP[`item_${idx}`] = `Quantidade solicitada (${totalSolicitado}) excede o estoque disponível (${prod.quantidade_disponivel} ${prod.unidade_medida})`;
+          if (primeiroIndiceItemInvalido === null) {
+            primeiroIndiceItemInvalido = idx;
+            faltantesP.push(`Quantidade acima do estoque (${prod.nome})`);
+          }
         }
       }
     });
@@ -1751,9 +1786,15 @@ export default function CabocloAgroCRM() {
 
     const qtdAdd = parseFloat(entradaEstoqueModal.quantidadeAdicionar.replace(',', '.'));
     if (isNaN(qtdAdd) || qtdAdd <= 0) {
+      setErroEntradaEstoque('Informe uma quantidade válida maior que zero.');
       setErrorMessage('Informe uma quantidade válida maior que zero para dar entrada no estoque.');
+      setTimeout(() => {
+        entradaQtdRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        entradaQtdRef.current?.focus();
+      }, 30);
       return;
     }
+    setErroEntradaEstoque(null);
 
     const precoParsed = parseFloat(entradaEstoqueModal.novoPreco.replace(',', '.'));
     const precoFinal =
@@ -1905,7 +1946,16 @@ export default function CabocloAgroCRM() {
 
   // Gerenciamento de Pivôs de Irrigação
   const salvarPivo = async () => {
-    if (!pivoForm.nome.trim() || salvandoRef.current) return;
+    if (salvandoRef.current) return;
+    if (!pivoForm.nome.trim()) {
+      setErroPivo('Informe o nome do pivô (obrigatório).');
+      setTimeout(() => {
+        pivoNomeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        pivoNomeRef.current?.focus();
+      }, 30);
+      return;
+    }
+    setErroPivo(null);
 
     salvandoRef.current = true;
     setIsSaving(true);
@@ -3387,7 +3437,7 @@ export default function CabocloAgroCRM() {
 
                   <div className="col-span-2">
                     <label className={`text-[10px] font-semibold block mb-0.5 ${errosCadastro.nome ? 'text-red-400' : 'text-slate-300'}`}>
-                      Nome / Fazenda / Motorista *
+                      Nome / Fazenda / Motorista <span className="text-red-500">*</span>
                     </label>
                     <input
                       ref={vozNomeRef}
@@ -3397,7 +3447,7 @@ export default function CabocloAgroCRM() {
                         limparErroCampoCadastro('nome');
                         setFormData({ ...formData, nome: e.target.value });
                       }}
-                      placeholder="Ex: João Paulo ou Sebastião Fretes"
+                      placeholder="Digite o nome completo..."
                       className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                         errosCadastro.nome
                           ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -3415,7 +3465,7 @@ export default function CabocloAgroCRM() {
                     <>
                       <div className="col-span-2">
                         <label className={`text-[10px] font-semibold block mb-0.5 ${errosCadastro.endereco_fazenda ? 'text-red-400' : 'text-slate-300'}`}>
-                          Endereço da Fazenda *
+                          Endereço da Fazenda <span className="text-red-500">*</span>
                         </label>
                         <input
                           ref={vozEnderecoRef}
@@ -3425,7 +3475,7 @@ export default function CabocloAgroCRM() {
                             limparErroCampoCadastro('endereco_fazenda');
                             setFormData({ ...formData, endereco_fazenda: e.target.value });
                           }}
-                          placeholder="Ex: BR-101 Km 45, Linhares"
+                          placeholder="Informe o endereço ou localização..."
                           className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                             errosCadastro.endereco_fazenda
                               ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -3454,7 +3504,7 @@ export default function CabocloAgroCRM() {
                           type="text"
                           value={formData.quantidade_animais}
                           onChange={(e) => setFormData({ ...formData, quantidade_animais: e.target.value })}
-                          placeholder="Ex: 120 cabeças"
+                          placeholder="Informe a quantidade de animais..."
                           className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none"
                         />
                       </div>
@@ -3465,7 +3515,7 @@ export default function CabocloAgroCRM() {
                     <>
                       <div>
                         <label className={`text-[10px] font-semibold block mb-0.5 ${errosCadastro.capacidade_carga_toneladas ? 'text-red-400' : 'text-slate-300'}`}>
-                          Carga Máx. (Toneladas) *
+                          Carga Máx. (Toneladas) <span className="text-red-500">*</span>
                         </label>
                         <input
                           ref={vozCapacidadeRef}
@@ -3475,7 +3525,7 @@ export default function CabocloAgroCRM() {
                             limparErroCampoCadastro('capacidade_carga_toneladas');
                             setFormData({ ...formData, capacidade_carga_toneladas: e.target.value });
                           }}
-                          placeholder="Ex: 14"
+                          placeholder="Informe a capacidade em toneladas..."
                           className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                             errosCadastro.capacidade_carga_toneladas
                               ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -3491,7 +3541,7 @@ export default function CabocloAgroCRM() {
 
                       <div>
                         <label className={`text-[10px] font-semibold block mb-0.5 ${errosCadastro.tipo_veiculo ? 'text-red-400' : 'text-slate-300'}`}>
-                          Tipo do Caminhão *
+                          Tipo do Caminhão <span className="text-red-500">*</span>
                         </label>
                         <input
                           ref={vozVeiculoRef}
@@ -3501,7 +3551,7 @@ export default function CabocloAgroCRM() {
                             limparErroCampoCadastro('tipo_veiculo');
                             setFormData({ ...formData, tipo_veiculo: e.target.value });
                           }}
-                          placeholder="Ex: Truck 3 Eixos"
+                          placeholder="Informe o tipo de caminhão..."
                           className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                             errosCadastro.tipo_veiculo
                               ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -3519,7 +3569,7 @@ export default function CabocloAgroCRM() {
 
                   <div>
                     <label className={`text-[10px] font-semibold block mb-0.5 ${errosCadastro.telefone ? 'text-red-400' : 'text-slate-300'}`}>
-                      Telefone / WhatsApp *
+                      Telefone / WhatsApp <span className="text-red-500">*</span>
                     </label>
                     <input
                       ref={vozTelefoneRef}
@@ -3529,7 +3579,7 @@ export default function CabocloAgroCRM() {
                         limparErroCampoCadastro('telefone');
                         setFormData({ ...formData, telefone: e.target.value });
                       }}
-                      placeholder="Ex: 27999887766"
+                      placeholder="Informe o telefone com DDD..."
                       className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                         errosCadastro.telefone
                           ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -4606,11 +4656,13 @@ export default function CabocloAgroCRM() {
 
                 <div className="sm:col-span-2">
                   <label className={`text-[11px] font-semibold block mb-1 ${errosCadastro.nome ? 'text-red-400' : 'text-slate-300'}`}>
-                    {formData.tipo === 'funcionario'
-                      ? 'Nome do Funcionário *'
-                      : formData.tipo === 'fornecedor'
-                      ? 'Nome da Empresa / Fornecedor *'
-                      : 'Nome / Fazenda / Motorista *'}
+                    {formData.tipo === 'funcionario' ? (
+                      <>Nome do Funcionário <span className="text-red-500">*</span></>
+                    ) : formData.tipo === 'fornecedor' ? (
+                      <>Nome da Empresa / Fornecedor <span className="text-red-500">*</span></>
+                    ) : (
+                      <>Nome / Fazenda / Motorista <span className="text-red-500">*</span></>
+                    )}
                   </label>
                   <input
                     ref={manualNomeRef}
@@ -4620,7 +4672,7 @@ export default function CabocloAgroCRM() {
                       limparErroCampoCadastro('nome');
                       setFormData({ ...formData, nome: e.target.value });
                     }}
-                    placeholder="Ex: João Paulo ou Sebastião Fretes"
+                    placeholder="Digite o nome completo..."
                     className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                       errosCadastro.nome
                         ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -4638,7 +4690,7 @@ export default function CabocloAgroCRM() {
                   <>
                     <div className="sm:col-span-2">
                       <label className={`text-[11px] font-semibold block mb-1 ${errosCadastro.endereco_fazenda ? 'text-red-400' : 'text-slate-300'}`}>
-                        Endereço da Fazenda *
+                        Endereço da Fazenda <span className="text-red-500">*</span>
                       </label>
                       <input
                         ref={manualEnderecoRef}
@@ -4648,7 +4700,7 @@ export default function CabocloAgroCRM() {
                           limparErroCampoCadastro('endereco_fazenda');
                           setFormData({ ...formData, endereco_fazenda: e.target.value });
                         }}
-                        placeholder="Ex: BR-101 Km 45, Linhares - ES"
+                        placeholder="Informe o endereço da fazenda..."
                         className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                           errosCadastro.endereco_fazenda
                             ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -4679,7 +4731,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.quantidade_animais}
                         onChange={(e) => setFormData({ ...formData, quantidade_animais: e.target.value })}
-                        placeholder="Ex: 120 cabeças de gado"
+                        placeholder="Informe a quantidade de animais..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none"
                       />
                     </div>
@@ -4690,7 +4742,7 @@ export default function CabocloAgroCRM() {
                   <>
                     <div>
                       <label className={`text-[11px] font-semibold block mb-1 ${errosCadastro.capacidade_carga_toneladas ? 'text-red-400' : 'text-slate-300'}`}>
-                        Capacidade (Toneladas) *
+                        Capacidade (Toneladas) <span className="text-red-500">*</span>
                       </label>
                       <input
                         ref={manualCapacidadeRef}
@@ -4700,7 +4752,7 @@ export default function CabocloAgroCRM() {
                           limparErroCampoCadastro('capacidade_carga_toneladas');
                           setFormData({ ...formData, capacidade_carga_toneladas: e.target.value });
                         }}
-                        placeholder="Ex: 14"
+                        placeholder="Informe a capacidade em toneladas..."
                         className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                           errosCadastro.capacidade_carga_toneladas
                             ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -4716,7 +4768,7 @@ export default function CabocloAgroCRM() {
 
                     <div>
                       <label className={`text-[11px] font-semibold block mb-1 ${errosCadastro.tipo_veiculo ? 'text-red-400' : 'text-slate-300'}`}>
-                        Tipo de Veículo / Caminhão *
+                        Tipo de Veículo / Caminhão <span className="text-red-500">*</span>
                       </label>
                       <input
                         ref={manualVeiculoRef}
@@ -4726,7 +4778,7 @@ export default function CabocloAgroCRM() {
                           limparErroCampoCadastro('tipo_veiculo');
                           setFormData({ ...formData, tipo_veiculo: e.target.value });
                         }}
-                        placeholder="Ex: Truck 3 Eixos, Carreta"
+                        placeholder="Informe o tipo de veículo..."
                         className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                           errosCadastro.tipo_veiculo
                             ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -4744,7 +4796,7 @@ export default function CabocloAgroCRM() {
 
                 <div>
                   <label className={`text-[11px] font-semibold block mb-1 ${errosCadastro.telefone ? 'text-red-400' : 'text-slate-300'}`}>
-                    Telefone / WhatsApp *
+                    Telefone / WhatsApp <span className="text-red-500">*</span>
                   </label>
                   <input
                     ref={manualTelefoneRef}
@@ -4754,7 +4806,7 @@ export default function CabocloAgroCRM() {
                       limparErroCampoCadastro('telefone');
                       setFormData({ ...formData, telefone: e.target.value });
                     }}
-                    placeholder="Ex: 27999887766"
+                    placeholder="Informe o telefone com DDD..."
                     className={`w-full bg-slate-950 border rounded-lg p-2 text-slate-100 outline-none transition-all ${
                       errosCadastro.telefone
                         ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -4777,7 +4829,7 @@ export default function CabocloAgroCRM() {
                         step="0.01"
                         value={formData.salario_valor}
                         onChange={(e) => setFormData({ ...formData, salario_valor: e.target.value })}
-                        placeholder="Ex: 2500.00"
+                        placeholder="Informe o valor (R$)..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4824,7 +4876,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.local_trabalho}
                         onChange={(e) => setFormData({ ...formData, local_trabalho: e.target.value })}
-                        placeholder="Ex: Pátio / Fazenda / Pivô 01"
+                        placeholder="Informe o local de trabalho..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4839,7 +4891,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.razao_social}
                         onChange={(e) => setFormData({ ...formData, razao_social: e.target.value })}
-                        placeholder="Ex: Agropecuária Vale Verde Ltda"
+                        placeholder="Informe a razão social..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4850,7 +4902,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.cnpj}
                         onChange={(e) => setFormData({ ...formData, cnpj: e.target.value })}
-                        placeholder="Ex: 12.345.678/0001-90"
+                        placeholder="Informe o CNPJ..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4861,7 +4913,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.endereco_fazenda}
                         onChange={(e) => setFormData({ ...formData, endereco_fazenda: e.target.value })}
-                        placeholder="Ex: Av. Principal, 500 - Centro, Linhares - ES"
+                        placeholder="Informe o endereço..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4872,7 +4924,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.produtos_oferecidos}
                         onChange={(e) => setFormData({ ...formData, produtos_oferecidos: e.target.value })}
-                        placeholder="Ex: Sementes de Milho, Adubo, Lona, Inoculante"
+                        placeholder="Descreva os produtos oferecidos..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4887,7 +4939,7 @@ export default function CabocloAgroCRM() {
                         type="text"
                         value={formData.area_fazenda}
                         onChange={(e) => setFormData({ ...formData, area_fazenda: e.target.value })}
-                        placeholder="Ex: 50 hectares"
+                        placeholder="Informe a área da fazenda..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4898,7 +4950,7 @@ export default function CabocloAgroCRM() {
                         type="tel"
                         value={formData.telefone_secundario}
                         onChange={(e) => setFormData({ ...formData, telefone_secundario: e.target.value })}
-                        placeholder="Ex: 27999887766"
+                        placeholder="Informe o telefone com DDD..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -4972,7 +5024,7 @@ export default function CabocloAgroCRM() {
                   type="text"
                   value={whatsappModal.telefone}
                   onChange={(e) => setWhatsappModal({ ...whatsappModal, telefone: e.target.value })}
-                  placeholder="Ex: 27999887766"
+                  placeholder="Informe o WhatsApp com DDD..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 outline-none"
                 />
               </div>
@@ -5100,7 +5152,7 @@ export default function CabocloAgroCRM() {
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className={`text-[11px] font-semibold block ${errosPedido.clienteId ? 'text-red-400' : 'text-slate-300'}`}>
-                    1. Selecionar Cliente *
+                    1. Selecionar Cliente <span className="text-red-500">*</span>
                   </label>
                   <button
                     type="button"
@@ -5147,7 +5199,7 @@ export default function CabocloAgroCRM() {
               {/* Itens do Pedido (Produtos do Estoque) */}
               <div className="space-y-2 border-t border-slate-800 pt-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="text-[11px] text-slate-300 font-semibold block">2. Itens da Venda (Estoque) *</label>
+                  <label className="text-[11px] text-slate-300 font-semibold block">2. Itens da Venda (Estoque) <span className="text-red-500">*</span></label>
                   <button
                     onClick={adicionarLinhaItemPedido}
                     className="text-emerald-400 hover:text-emerald-300 text-[10px] font-bold flex items-center gap-0.5"
@@ -5172,6 +5224,12 @@ export default function CabocloAgroCRM() {
                         <select
                           value={itemForm.estoqueId}
                           onChange={(e) => {
+                            setErrosPedido((prev) => {
+                              const c = { ...prev };
+                              delete c[`item_${idx}`];
+                              if (Object.keys(c).length === 0) setAvisoValidacaoPedido(null);
+                              return c;
+                            });
                             const nov = [...novoPedidoForm.itens];
                             nov[idx].estoqueId = e.target.value;
                             setNovoPedidoForm({ ...novoPedidoForm, itens: nov });
@@ -5179,8 +5237,12 @@ export default function CabocloAgroCRM() {
                           className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg p-2 text-slate-100 text-xs outline-none truncate"
                         >
                           {estoque.map((est) => (
-                            <option key={est.id} value={est.id}>
-                              {est.nome} (R$ {est.preco_unitario.toFixed(2)}/{est.unidade_medida})
+                            <option
+                              key={est.id}
+                              value={est.id}
+                              disabled={est.quantidade_disponivel <= 0}
+                            >
+                              {est.nome} ({est.quantidade_disponivel > 0 ? `Disp: ${est.quantidade_disponivel} ${est.unidade_medida}` : 'SEM ESTOQUE'} • R$ {est.preco_unitario.toFixed(2)})
                             </option>
                           ))}
                         </select>
@@ -5199,7 +5261,7 @@ export default function CabocloAgroCRM() {
                       <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
                         <div className="flex items-center gap-1">
                           <label className={`text-[10px] font-semibold ${temErroItem ? 'text-red-400' : 'text-slate-400'}`}>
-                            Qtd *:
+                            Qtd <span className="text-red-500">*</span>:
                           </label>
                           <input
                             ref={(el) => {
@@ -5322,7 +5384,7 @@ export default function CabocloAgroCRM() {
                       onChange={(e) =>
                         setNovoPedidoForm({ ...novoPedidoForm, valorAdiantamento: e.target.value })
                       }
-                      placeholder="Ex: 1000.00"
+                      placeholder="Informe o valor do adiantamento..."
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none text-xs"
                     />
                   </div>
@@ -5336,7 +5398,7 @@ export default function CabocloAgroCRM() {
                       onChange={(e) =>
                         setNovoPedidoForm({ ...novoPedidoForm, qtdParcelas: e.target.value })
                       }
-                      placeholder="Ex: 2, 3, 4..."
+                      placeholder="Informe a quantidade de parcelas..."
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none text-xs"
                     />
                   </div>
@@ -5351,7 +5413,7 @@ export default function CabocloAgroCRM() {
                       onChange={(e) =>
                         setNovoPedidoForm({ ...novoPedidoForm, diaPagamentoParcelas: e.target.value })
                       }
-                      placeholder="Ex: Todo dia 15, ou 30/60 dias, ou dia 20/12"
+                      placeholder="Informe o dia ou prazo das parcelas..."
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 outline-none text-xs"
                     />
                   </div>
@@ -5400,7 +5462,7 @@ export default function CabocloAgroCRM() {
                   onChange={(e) =>
                     setNovoPedidoForm({ ...novoPedidoForm, observacao: e.target.value })
                   }
-                  placeholder="Ex: Entregar pela manhã, portão azul, avisar antes de sair..."
+                  placeholder="Adicione observações sobre o pedido..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-slate-100 outline-none resize-none text-xs focus:border-emerald-500"
                 />
               </div>
@@ -5461,7 +5523,7 @@ export default function CabocloAgroCRM() {
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className={`text-[11px] font-semibold block mb-1 ${errosEstoque.nome ? 'text-red-400' : 'text-slate-300'}`}>
-                  Nome do Produto *
+                  Nome do Produto <span className="text-red-500">*</span>
                 </label>
                 <input
                   ref={estoqueNomeRef}
@@ -5476,7 +5538,7 @@ export default function CabocloAgroCRM() {
                     });
                     setNovoItemEstoqueForm({ ...novoItemEstoqueForm, nome: e.target.value });
                   }}
-                  placeholder="Ex: Silagem de Milho"
+                  placeholder="Digite o nome do produto..."
                   className={`w-full bg-slate-950 border rounded-lg p-2 text-white outline-none transition-all ${
                     errosEstoque.nome
                       ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -5493,7 +5555,7 @@ export default function CabocloAgroCRM() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className={`text-[11px] font-semibold block mb-1 ${errosEstoque.quantidade ? 'text-red-400' : 'text-slate-300'}`}>
-                    Qtd. Inicial *
+                    Qtd. Inicial <span className="text-red-500">*</span>
                   </label>
                   <input
                     ref={estoqueQtdRef}
@@ -5508,7 +5570,7 @@ export default function CabocloAgroCRM() {
                       });
                       setNovoItemEstoqueForm({ ...novoItemEstoqueForm, quantidade: e.target.value });
                     }}
-                    placeholder="Ex: 100"
+                    placeholder="Informe a quantidade inicial..."
                     className={`w-full bg-slate-950 border rounded-lg p-2 text-white outline-none transition-all ${
                       errosEstoque.quantidade
                         ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -5539,7 +5601,7 @@ export default function CabocloAgroCRM() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className={`text-[11px] font-semibold block mb-1 ${errosEstoque.preco ? 'text-red-400' : 'text-slate-300'}`}>
-                    Preço Unitário (R$) *
+                    Preço Unitário (R$) <span className="text-red-500">*</span>
                   </label>
                   <input
                     ref={estoquePrecoRef}
@@ -5554,7 +5616,7 @@ export default function CabocloAgroCRM() {
                       });
                       setNovoItemEstoqueForm({ ...novoItemEstoqueForm, preco: e.target.value });
                     }}
-                    placeholder="Ex: 450.00"
+                    placeholder="Informe o preço unitário (R$)..."
                     className={`w-full bg-slate-950 border rounded-lg p-2 text-white outline-none transition-all ${
                       errosEstoque.preco
                         ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
@@ -5573,7 +5635,7 @@ export default function CabocloAgroCRM() {
                     type="number"
                     value={novoItemEstoqueForm.alerta}
                     onChange={(e) => setNovoItemEstoqueForm({ ...novoItemEstoqueForm, alerta: e.target.value })}
-                    placeholder="Ex: 20"
+                    placeholder="Informe o estoque mínimo para alerta..."
                     className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white outline-none"
                   />
                 </div>
@@ -5661,7 +5723,7 @@ export default function CabocloAgroCRM() {
                   onChange={(e) =>
                     setNovoItemEstoqueForm({ ...novoItemEstoqueForm, observacao: e.target.value })
                   }
-                  placeholder="Ex: Silo 2, safra nova, lote especial, fornecedor..."
+                  placeholder="Adicione observações sobre o produto..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white outline-none resize-none text-xs focus:border-sky-500"
                 />
               </div>
@@ -5721,20 +5783,29 @@ export default function CabocloAgroCRM() {
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="text-[11px] text-slate-300 font-semibold block mb-1">
-                  Quantidade a Adicionar ({entradaEstoqueModal.item.unidade_medida}) *
+                <label className={`text-[11px] font-semibold block mb-1 ${erroEntradaEstoque ? 'text-red-400' : 'text-slate-300'}`}>
+                  Quantidade a Adicionar ({entradaEstoqueModal.item.unidade_medida}) <span className="text-red-500">*</span>
                 </label>
                 <input
+                  ref={entradaQtdRef}
                   type="number"
                   step="any"
                   autoFocus
                   value={entradaEstoqueModal.quantidadeAdicionar}
-                  onChange={(e) =>
-                    setEntradaEstoqueModal({ ...entradaEstoqueModal, quantidadeAdicionar: e.target.value })
-                  }
-                  placeholder="Ex: 20"
-                  className="w-full bg-slate-950 border border-emerald-500/50 focus:border-emerald-400 rounded-lg p-2.5 text-white outline-none text-sm font-bold"
+                  onChange={(e) => {
+                    if (erroEntradaEstoque) setErroEntradaEstoque(null);
+                    setEntradaEstoqueModal({ ...entradaEstoqueModal, quantidadeAdicionar: e.target.value });
+                  }}
+                  placeholder="Informe a quantidade a adicionar..."
+                  className={`w-full bg-slate-950 border rounded-lg p-2.5 text-white outline-none text-sm font-bold transition-all ${
+                    erroEntradaEstoque
+                      ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
+                      : 'border-emerald-500/50 focus:border-emerald-400'
+                  }`}
                 />
+                {erroEntradaEstoque && (
+                  <p className="text-[11px] text-red-400 mt-1 font-semibold">{erroEntradaEstoque}</p>
+                )}
               </div>
 
               {parseFloat(entradaEstoqueModal.quantidadeAdicionar.replace(',', '.')) > 0 && (
@@ -5815,14 +5886,27 @@ export default function CabocloAgroCRM() {
                   {editingPivoId ? 'Editar Pivô' : '+ Cadastrar Novo Pivô'}
                 </span>
                 <div>
-                  <label className="text-[10px] text-slate-400 block mb-1">Nome do Pivô *</label>
+                  <label className={`text-[10px] block mb-1 ${erroPivo ? 'text-red-400 font-semibold' : 'text-slate-400'}`}>
+                    Nome do Pivô <span className="text-red-500">*</span>
+                  </label>
                   <input
+                    ref={pivoNomeRef}
                     type="text"
                     value={pivoForm.nome}
-                    onChange={(e) => setPivoForm({ ...pivoForm, nome: e.target.value })}
-                    placeholder="Ex: Pivô 01 - Sede"
-                    className="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg p-2 text-white outline-none"
+                    onChange={(e) => {
+                      if (erroPivo) setErroPivo(null);
+                      setPivoForm({ ...pivoForm, nome: e.target.value });
+                    }}
+                    placeholder="Digite o nome ou identificação do pivô..."
+                    className={`w-full bg-slate-900 border rounded-lg p-2 text-white outline-none transition-all ${
+                      erroPivo
+                        ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
+                        : 'border-slate-700 focus:border-emerald-500'
+                    }`}
                   />
+                  {erroPivo && (
+                    <p className="text-[10px] text-red-400 mt-1 font-semibold">{erroPivo}</p>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -5831,7 +5915,7 @@ export default function CabocloAgroCRM() {
                       type="text"
                       value={pivoForm.area_hectares}
                       onChange={(e) => setPivoForm({ ...pivoForm, area_hectares: e.target.value })}
-                      placeholder="Ex: 45 ha"
+                      placeholder="Informe a área em hectares..."
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white outline-none"
                     />
                   </div>
@@ -5841,7 +5925,7 @@ export default function CabocloAgroCRM() {
                       type="text"
                       value={pivoForm.cultura_atual}
                       onChange={(e) => setPivoForm({ ...pivoForm, cultura_atual: e.target.value })}
-                      placeholder="Ex: Milho Safra"
+                      placeholder="Informe a cultura atual..."
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white outline-none"
                     />
                   </div>

@@ -62,6 +62,9 @@ export default function TelaExclusivaPatioFuncionarios() {
   const [processandoFoto, setProcessandoFoto] = useState<boolean>(false);
   const [salvandoConfirmacao, setSalvandoConfirmacao] = useState<boolean>(false);
   const [avisoModal, setAvisoModal] = useState<string | null>(null);
+  const [campoErroPatio, setCampoErroPatio] = useState<'nome' | 'foto' | null>(null);
+  const nomeFuncionarioRef = useRef<HTMLInputElement>(null);
+  const fotoAreaRef = useRef<HTMLDivElement>(null);
 
   // Modal para ampliar foto do caminhão carregado
   const [fotoAmpliada, setFotoAmpliada] = useState<{ url: string; cliente: string; data?: string | null } | null>(null);
@@ -251,13 +254,23 @@ export default function TelaExclusivaPatioFuncionarios() {
   const salvarConfirmacaoCargaComFoto = async () => {
     if (!pedidoSelecionado) return;
     if (!nomeFuncionarioCarga.trim()) {
+      setCampoErroPatio('nome');
       setAvisoModal('Por favor, informe o seu nome (Funcionário responsável pela carga).');
+      setTimeout(() => {
+        nomeFuncionarioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        nomeFuncionarioRef.current?.focus();
+      }, 50);
       return;
     }
     if (!fotoCaminhao) {
+      setCampoErroPatio('foto');
       setAvisoModal('Por favor, tire ou anexe uma foto do caminhão carregado para confirmar a carga!');
+      setTimeout(() => {
+        fotoAreaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 50);
       return;
     }
+    setCampoErroPatio(null);
 
     if (typeof window !== 'undefined') {
       localStorage.setItem('caboclo_nome_funcionario_patio', nomeFuncionarioCarga.trim());
@@ -725,9 +738,14 @@ export default function TelaExclusivaPatioFuncionarios() {
               </div>
 
               {/* 1. FOTO DO CAMINHÃO CARREGADO (OBRIGATÓRIA PARA CONFIRMAÇÃO NO PÁTIO) */}
-              <div className="space-y-2">
+              <div
+                ref={fotoAreaRef}
+                className={`space-y-2 rounded-xl transition-all ${
+                  campoErroPatio === 'foto' ? 'p-2 border border-red-500 ring-2 ring-red-500/40 bg-red-950/20' : ''
+                }`}
+              >
                 <label className="text-[11px] text-amber-300 font-extrabold uppercase block">
-                  1. Foto do Caminhão Carregado *
+                  1. Foto do Caminhão Carregado <span className="text-red-500">*</span>
                 </label>
 
                 <input
@@ -788,14 +806,22 @@ export default function TelaExclusivaPatioFuncionarios() {
                 <div>
                   <label className="text-[11px] text-amber-300 font-extrabold uppercase flex items-center gap-1 mb-1">
                     <User className="w-3.5 h-3.5 text-amber-400" />
-                    <span>2. Seu Nome (Funcionário que Concluiu a Carga) *</span>
+                    <span>2. Seu Nome (Funcionário que Concluiu a Carga) <span className="text-red-500">*</span></span>
                   </label>
                   <input
+                    ref={nomeFuncionarioRef}
                     type="text"
                     value={nomeFuncionarioCarga}
-                    onChange={(e) => setNomeFuncionarioCarga(e.target.value)}
-                    placeholder="Digite seu nome (Ex: Carlos, João...)"
-                    className="w-full bg-slate-900 border border-amber-500/50 rounded-xl p-2.5 text-white font-bold text-xs outline-none focus:border-amber-400"
+                    onChange={(e) => {
+                      setNomeFuncionarioCarga(e.target.value);
+                      if (campoErroPatio === 'nome') setCampoErroPatio(null);
+                    }}
+                    placeholder="Digite seu nome completo..."
+                    className={`w-full bg-slate-900 border rounded-xl p-2.5 text-white font-bold text-xs outline-none transition-all ${
+                      campoErroPatio === 'nome'
+                        ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
+                        : 'border-amber-500/50 focus:border-amber-400'
+                    }`}
                   />
                   {funcionarios.length > 0 && (
                     <div className="flex flex-wrap gap-1 mt-1.5">

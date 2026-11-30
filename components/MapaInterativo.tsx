@@ -431,7 +431,7 @@ export function SeletorAlfineteMapa({
           type="text"
           value={inputCoordenadaDireta}
           onChange={(e) => aplicarLinkOuCoordenadaColada(e.target.value)}
-          placeholder="Opcional: Cole link do Google Maps ou coordenadas (ex: -18.126, -40.363)"
+          placeholder="Opcional: cole o link do Google Maps ou as coordenadas..."
           className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 outline-none focus:border-emerald-500"
         />
       </div>

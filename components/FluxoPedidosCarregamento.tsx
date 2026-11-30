@@ -38,6 +38,7 @@ import {
   Eye,
   User,
   Printer,
+  Search,
 } from 'lucide-react';
 
 interface FluxoPedidosCarregamentoProps {
@@ -155,6 +156,11 @@ export function FluxoPedidosCarregamento({
   const [subVisao, setSubVisao] = useState<'pedidos' | 'funcionarios' | 'historico'>(modoInicial);
   const [filtroEtapa, setFiltroEtapa] = useState<'todos' | EtapaPedido>('todos');
   const [filtroPatioStatus, setFiltroPatioStatus] = useState<'pendentes' | 'carregados' | 'todos'>('pendentes');
+  const [buscaPedido, setBuscaPedido] = useState<string>('');
+  const [modalReabrirPedido, setModalReabrirPedido] = useState<Pedido | null>(null);
+  const [motivoReabertura, setMotivoReabertura] = useState<string>('');
+  const [erroReabertura, setErroReabertura] = useState<string>('');
+  const reaberturaTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [linkCopiado, setLinkCopiado] = useState<boolean>(false);
   const [pagtoAvulsoAbertoId, setPagtoAvulsoAbertoId] = useState<string | null>(null);
   const [pagtoAvulsoValor, setPagtoAvulsoValor] = useState<string>('');
@@ -170,6 +176,7 @@ export function FluxoPedidosCarregamento({
   const [modalCargaPedido, setModalCargaPedido] = useState<Pedido | null>(null);
   const [cargaForm, setCargaForm] = useState<{
     toneladasReal: string;
+    unidadePeso: 't' | 'kg';
     sacosReal: string;
     valorBaseProdutos: string;
     temFrete: boolean;
@@ -182,6 +189,7 @@ export function FluxoPedidosCarregamento({
     fotoCaminhao: string | null;
   }>({
     toneladasReal: '',
+    unidadePeso: 't',
     sacosReal: '',
     valorBaseProdutos: '',
     temFrete: true,
@@ -210,9 +218,14 @@ export function FluxoPedidosCarregamento({
       typeof window !== 'undefined'
         ? localStorage.getItem('caboclo_nome_funcionario_patio') || ''
         : '';
+    const pesoTonInicial = p.toneladas_real ?? p.quantidade_toneladas_num ?? 10;
+    const usarKgInicial = pesoTonInicial > 0 && pesoTonInicial < 1;
     setModalCargaPedido(p);
     setCargaForm({
-      toneladasReal: String(p.toneladas_real ?? p.quantidade_toneladas_num ?? 10),
+      toneladasReal: String(
+        usarKgInicial ? Math.round(pesoTonInicial * 1000 * 100) / 100 : pesoTonInicial
+      ),
+      unidadePeso: usarKgInicial ? 'kg' : 't',
       sacosReal: p.sacos_real != null ? String(p.sacos_real) : '',
       valorBaseProdutos: String(totais.valorBase),
       temFrete: p.tem_frete !== false,
@@ -468,7 +481,8 @@ export function FluxoPedidosCarregamento({
         ? modalCargaPedido.valor_base_produtos
         : modalCargaPedido.valor_total || 4500;
     const precoPorTon = tonAntiga > 0 ? baseAntiga / tonAntiga : 450;
-    const novaTon = parseFloat(cargaForm.toneladasReal) || 0;
+    const pesoInformado = parseFloat(cargaForm.toneladasReal.replace(',', '.')) || 0;
+    const novaTon = cargaForm.unidadePeso === 'kg' ? pesoInformado / 1000 : pesoInformado;
     const novoValor = Math.round(novaTon * precoPorTon * 100) / 100;
     setCargaForm((prev) => ({ ...prev, valorBaseProdutos: String(novoValor) }));
   };
@@ -476,10 +490,14 @@ export function FluxoPedidosCarregamento({
   const confirmarCarregamentoReal = async () => {
     if (!modalCargaPedido) return;
 
-    const tonRealNum = parseFloat(cargaForm.toneladasReal) || 0;
-    const sacosRealNum = cargaForm.sacosReal ? parseFloat(cargaForm.sacosReal) || 0 : null;
-    const valorBaseNum = parseFloat(cargaForm.valorBaseProdutos) || 0;
-    const valorFreteNum = cargaForm.temFrete ? parseFloat(cargaForm.valorFrete) || 0 : 0;
+    const pesoInformado = parseFloat(cargaForm.toneladasReal.replace(',', '.')) || 0;
+    const tonRealNum =
+      cargaForm.unidadePeso === 'kg'
+        ? Math.round((pesoInformado / 1000) * 10000) / 10000
+        : pesoInformado;
+    const sacosRealNum = cargaForm.sacosReal ? parseFloat(cargaForm.sacosReal.replace(',', '.')) || 0 : null;
+    const valorBaseNum = parseFloat(cargaForm.valorBaseProdutos.replace(',', '.')) || 0;
+    const valorFreteNum = cargaForm.temFrete ? parseFloat(cargaForm.valorFrete.replace(',', '.')) || 0 : 0;
 
     const freteRepassado =
       cargaForm.temFrete && cargaForm.tipoFreteCobranca === 'repassar_cliente' ? valorFreteNum : 0;
@@ -490,7 +508,11 @@ export function FluxoPedidosCarregamento({
     const valorTotalFinalCliente = valorBaseNum + freteRepassado + extrasRepassados;
 
     const descricaoQtdFinal = [
-      tonRealNum > 0 ? `${tonRealNum} toneladas` : null,
+      pesoInformado > 0
+        ? cargaForm.unidadePeso === 'kg'
+          ? `${pesoInformado} kg`
+          : `${tonRealNum} toneladas`
+        : null,
       sacosRealNum && sacosRealNum > 0 ? `${sacosRealNum} sacos` : null,
     ]
       .filter(Boolean)
@@ -559,14 +581,59 @@ export function FluxoPedidosCarregamento({
     [pedidos]
   );
 
+  const normalizarTextoBusca = (valor?: string | null) =>
+    (valor || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const termoBuscaNormalizado = useMemo(
+    () => normalizarTextoBusca(buscaPedido.trim()),
+    [buscaPedido]
+  );
+
+  const correspondeBuscaPedido = (p: Pedido) => {
+    if (!termoBuscaNormalizado) return true;
+    const clienteObj = contatos.find(
+      (c) => c.nome === p.nome_cliente || c.id === p.contato_id
+    );
+    const motoristaObj = terceiros.find((t) => t.id === p.terceiro_id);
+    const itensTexto = (p.itens_venda || []).map((i) => i.nome_produto).join(' ');
+
+    const campos = [
+      p.nome_cliente,
+      p.produto,
+      p.quantidade,
+      itensTexto,
+      p.observacao,
+      p.nome_funcionario,
+      p.data_carregamento,
+      p.data_carregamento ? formatarDataBR(p.data_carregamento) : '',
+      p.data_compra,
+      p.data_compra ? formatarDataBR(p.data_compra) : '',
+      clienteObj?.cidade,
+      clienteObj?.fazenda,
+      clienteObj?.endereco_fazenda,
+      motoristaObj?.nome,
+      p.id,
+    ];
+
+    return campos.some((c) => normalizarTextoBusca(c).includes(termoBuscaNormalizado));
+  };
+
   // Pedidos filtrados para a visão principal (apenas ativos — quitados+entregues vão para o Histórico)
   const pedidosFiltrados = useMemo(() => {
     return pedidosAtivos.filter((p) => {
       const etapa: EtapaPedido = p.etapa_pedido || 'pre_pedido';
-      if (filtroEtapa === 'todos') return true;
-      return etapa === filtroEtapa;
+      if (filtroEtapa !== 'todos' && etapa !== filtroEtapa) return false;
+      return correspondeBuscaPedido(p);
     });
-  }, [pedidosAtivos, filtroEtapa]);
+  }, [pedidosAtivos, filtroEtapa, termoBuscaNormalizado, contatos, terceiros]);
+
+  const pedidosHistoricoFiltrados = useMemo(
+    () => pedidosHistorico.filter((p) => correspondeBuscaPedido(p)),
+    [pedidosHistorico, termoBuscaNormalizado, contatos, terceiros]
+  );
 
   const qtdCargasPendentes = useMemo(
     () =>
@@ -582,20 +649,53 @@ export function FluxoPedidosCarregamento({
       .filter((p) => {
         if (p.tipo_operacao !== 'venda') return false;
         const etapa = p.etapa_pedido || 'pre_pedido';
-        if (filtroPatioStatus === 'pendentes') {
-          return etapa === 'agendado';
+        if (filtroPatioStatus === 'pendentes' && etapa !== 'agendado') {
+          return false;
+        } else if (filtroPatioStatus === 'carregados' && etapa !== 'carregado') {
+          return false;
+        } else if (
+          filtroPatioStatus === 'todos' &&
+          etapa !== 'agendado' &&
+          etapa !== 'carregado'
+        ) {
+          return false;
         }
-        if (filtroPatioStatus === 'carregados') {
-          return etapa === 'carregado';
-        }
-        return etapa === 'agendado' || etapa === 'carregado';
+        return correspondeBuscaPedido(p);
       })
       .sort((a, b) => {
         const dA = a.data_carregamento || a.data_compra || '9999-12-31';
         const dB = b.data_carregamento || b.data_compra || '9999-12-31';
         return dA.localeCompare(dB);
       });
-  }, [pedidos, filtroPatioStatus]);
+  }, [pedidos, filtroPatioStatus, termoBuscaNormalizado, contatos, terceiros]);
+
+  const confirmarReaberturaPedido = async () => {
+    if (!modalReabrirPedido) return;
+    const motivoTrim = motivoReabertura.trim();
+    if (!motivoTrim) {
+      setErroReabertura('Informe o motivo para reabrir o pedido.');
+      setTimeout(() => reaberturaTextareaRef.current?.focus(), 20);
+      return;
+    }
+    const logsAtuais = modalReabrirPedido.logs_reabertura || [];
+    const novosLogs = [
+      ...logsAtuais,
+      {
+        data: new Date().toISOString(),
+        motivo: motivoTrim,
+      },
+    ];
+    await onAtualizarPedido({
+      ...modalReabrirPedido,
+      entrega_confirmada: false,
+      data_confirmacao_entrega: null,
+      logs_reabertura: novosLogs,
+    });
+    setModalReabrirPedido(null);
+    setMotivoReabertura('');
+    setErroReabertura('');
+    setSubVisao('pedidos');
+  };
 
   return (
     <div className="space-y-4">
@@ -646,6 +746,29 @@ export function FluxoPedidosCarregamento({
         </button>
       </div>
 
+      {/* Filtro de Busca Rápida de Pedidos (funciona em todas as abas) */}
+      <div className="relative flex items-center bg-slate-900/90 border border-slate-800 focus-within:border-emerald-500/70 rounded-2xl px-3 py-2 transition-colors">
+        <Search className="w-4 h-4 text-slate-400 shrink-0 mr-2" />
+        <input
+          type="text"
+          value={buscaPedido}
+          onChange={(e) => setBuscaPedido(e.target.value)}
+          placeholder="Pesquisar pedido por cliente, produto, motorista, cidade ou data..."
+          className="w-full bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+        />
+        {buscaPedido.trim() && (
+          <button
+            type="button"
+            onClick={() => setBuscaPedido('')}
+            className="ml-2 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1 shrink-0 transition-colors"
+            title="Limpar pesquisa"
+          >
+            <X className="w-3 h-3" />
+            <span>Limpar</span>
+          </button>
+        )}
+      </div>
+
       {/* ===================================================================== */}
       {/* VISÃO 1: FLUXO COMPLETO DE PEDIDOS (PRÉ-PEDIDO -> FRETE -> CLIENTE -> AGENDADO -> CARREGADO) */}
       {/* ===================================================================== */}
@@ -665,7 +788,7 @@ export function FluxoPedidosCarregamento({
               onClick={onNovoPedido}
               className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shadow transition-all shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" /> + Pré-Pedido
+              <Plus className="w-3.5 h-3.5" /> Pré-Pedido
             </button>
           </div>
 
@@ -779,6 +902,20 @@ export function FluxoPedidosCarregamento({
 
           {/* Lista de Cards de Pedidos */}
           <div className="space-y-3.5">
+            {pedidosFiltrados.length === 0 && termoBuscaNormalizado && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-2 text-xs">
+                <p className="text-slate-300 font-bold">
+                  Nenhum pedido encontrado para &quot;{buscaPedido}&quot;.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setBuscaPedido('')}
+                  className="bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold"
+                >
+                  Limpar Pesquisa
+                </button>
+              </div>
+            )}
             {pedidosFiltrados.map((pedido) => {
               const etapa: EtapaPedido = pedido.etapa_pedido || 'pre_pedido';
               const clienteObj = contatos.find(
@@ -1142,7 +1279,7 @@ export function FluxoPedidosCarregamento({
                               <input
                                 type="number"
                                 step="10"
-                                placeholder="Ex: 600.00"
+                                placeholder="Informe o valor do frete (R$)..."
                                 value={pedido.valor_frete ?? ''}
                                 onChange={(e) => {
                                   const vf = parseFloat(e.target.value) || 0;
@@ -1858,7 +1995,7 @@ export function FluxoPedidosCarregamento({
                                   type="number"
                                   step="0.01"
                                   min="0"
-                                  placeholder="Valor pago avulso (Ex: 300.00)"
+                                  placeholder="Informe o valor pago avulso (R$)..."
                                   value={pagtoAvulsoValor}
                                   onChange={(e) => setPagtoAvulsoValor(e.target.value)}
                                   className="flex-1 bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
@@ -1917,22 +2054,65 @@ export function FluxoPedidosCarregamento({
                               Desfazer
                             </button>
                           </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onAtualizarPedido({
-                                ...pedido,
-                                entrega_confirmada: true,
-                                data_confirmacao_entrega: new Date().toISOString(),
-                              })
-                            }
-                            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2.5 px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95"
-                          >
-                            <Truck className="w-4 h-4 shrink-0" />
-                            <span>Confirmar Entrega e Finalizar Pedido</span>
-                          </button>
-                        )}
+                        ) : (() => {
+                          const pagamentoQuitado =
+                            pedido.status_financeiro === 'pago' || totais.saldoDevedor <= 0.01;
+                          return (
+                            <div className="space-y-1.5">
+                              {!pagamentoQuitado && (
+                                <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl px-3 py-2 text-[11px] text-amber-200 font-semibold flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  <span>
+                                    Para fechar o pedido, o pagamento precisa estar 100% quitado (em aberto: R${' '}
+                                    {totais.saldoDevedor.toFixed(2)}).
+                                  </span>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                disabled={!pagamentoQuitado}
+                                onClick={() => {
+                                  if (!pagamentoQuitado) return;
+                                  onAtualizarPedido({
+                                    ...pedido,
+                                    entrega_confirmada: true,
+                                    data_confirmacao_entrega: new Date().toISOString(),
+                                  });
+                                }}
+                                className={`w-full py-2.5 px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition-all ${
+                                  pagamentoQuitado
+                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg active:scale-95'
+                                    : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                                }`}
+                              >
+                                <Truck className="w-4 h-4 shrink-0" />
+                                <span>
+                                  {pagamentoQuitado
+                                    ? 'Confirmar Entrega e Finalizar Pedido'
+                                    : 'Quitamento Pendente p/ Finalizar Pedido'}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  )}
+
+                  {pedido.logs_reabertura && pedido.logs_reabertura.length > 0 && (
+                    <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-2.5 space-y-1">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300 block">
+                        📋 Registro de Reabertura ({pedido.logs_reabertura.length})
+                      </span>
+                      <div className="space-y-1">
+                        {pedido.logs_reabertura.map((log, idx) => (
+                          <div key={idx} className="text-[11px] text-slate-300 leading-snug">
+                            <span className="text-[10px] text-sky-400 font-mono">
+                              [{formatarDataHoraBR(log.data)}]
+                            </span>{' '}
+                            {log.motivo}
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -2064,17 +2244,30 @@ export function FluxoPedidosCarregamento({
           {pedidosCarregamentoFuncionarios.length === 0 ? (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-2 text-xs">
               <p className="text-slate-300 font-bold">
-                Nenhum carregamento neste filtro ({filtroPatioStatus === 'pendentes' ? 'Pendentes' : 'Selecionado'}).
+                {termoBuscaNormalizado
+                  ? `Nenhum carregamento encontrado para "${buscaPedido}".`
+                  : `Nenhum carregamento neste filtro (${filtroPatioStatus === 'pendentes' ? 'Pendentes' : 'Selecionado'}).`}
               </p>
-              {filtroPatioStatus === 'pendentes' && (
-                <button
-                  type="button"
-                  onClick={() => setFiltroPatioStatus('todos')}
-                  className="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold"
-                >
-                  Ver Todos os Carregamentos (Incluindo Já Carregados)
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {termoBuscaNormalizado && (
+                  <button
+                    type="button"
+                    onClick={() => setBuscaPedido('')}
+                    className="bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold"
+                  >
+                    Limpar Pesquisa
+                  </button>
+                )}
+                {filtroPatioStatus === 'pendentes' && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroPatioStatus('todos')}
+                    className="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold"
+                  >
+                    Ver Todos os Carregamentos (Incluindo Já Carregados)
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
@@ -2257,17 +2450,30 @@ export function FluxoPedidosCarregamento({
               <CheckCircle2 className="w-4 h-4 shrink-0" /> Histórico de Pedidos Finalizados ({pedidosHistorico.length})
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Pedidos que já foram carregados, entregues e totalmente quitados. Você pode editar ou reabrir qualquer pedido quando precisar.
+              Pedidos que já foram carregados, entregues e totalmente quitados. Para editar um pedido concluído, é necessário reabri-lo informando o motivo (que fica registrado no log).
             </p>
           </div>
 
-          {pedidosHistorico.length === 0 ? (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
-              Nenhum pedido totalmente finalizado no histórico ainda.
+          {pedidosHistoricoFiltrados.length === 0 ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400 space-y-2">
+              <p>
+                {termoBuscaNormalizado
+                  ? `Nenhum pedido no histórico encontrado para "${buscaPedido}".`
+                  : 'Nenhum pedido totalmente finalizado no histórico ainda.'}
+              </p>
+              {termoBuscaNormalizado && (
+                <button
+                  type="button"
+                  onClick={() => setBuscaPedido('')}
+                  className="bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold"
+                >
+                  Limpar Pesquisa
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
-              {pedidosHistorico.map((p) => {
+              {pedidosHistoricoFiltrados.map((p) => {
                 const totais = calcularTotaisPedido(p);
                 return (
                   <div
@@ -2301,6 +2507,24 @@ export function FluxoPedidosCarregamento({
                       </div>
                     </div>
 
+                    {p.logs_reabertura && p.logs_reabertura.length > 0 && (
+                      <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-2.5 space-y-1">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300 block">
+                          📋 Log de Reaberturas ({p.logs_reabertura.length})
+                        </span>
+                        <div className="space-y-1">
+                          {p.logs_reabertura.map((log, idx) => (
+                            <div key={idx} className="text-[11px] text-slate-300 leading-snug">
+                              <span className="text-[10px] text-sky-400 font-mono">
+                                [{formatarDataHoraBR(log.data)}]
+                              </span>{' '}
+                              {log.motivo}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800">
                       <button
                         type="button"
@@ -2311,24 +2535,14 @@ export function FluxoPedidosCarregamento({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onEditarPedido(p)}
-                        className="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" /> Editar
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => {
-                          onAtualizarPedido({
-                            ...p,
-                            entrega_confirmada: false,
-                            data_confirmacao_entrega: null,
-                          });
-                          setSubVisao('pedidos');
+                          setModalReabrirPedido(p);
+                          setMotivoReabertura('');
+                          setErroReabertura('');
                         }}
                         className="bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all"
                       >
-                        ↩️ Reabrir Pedido
+                        ↩️ Reabrir p/ Editar
                       </button>
                       <button
                         type="button"
@@ -2433,20 +2647,72 @@ export function FluxoPedidosCarregamento({
               </div>
 
               <div className="space-y-3 text-xs">
-                {/* 1. Peso Real em Toneladas e Quantidade de Sacos */}
+                {/* 1. Peso Real da Carga (kg ou toneladas) e Quantidade de Sacos */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] text-emerald-300 font-bold block mb-1">
-                    ⚖️ Toneladas Finais (Real)
-                  </label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="text-[11px] text-emerald-300 font-bold">
+                      ⚖️ Peso da Carga (Real)
+                    </label>
+                    <div className="flex bg-slate-950 border border-slate-700 rounded-lg p-0.5 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (cargaForm.unidadePeso === 'kg') return;
+                          const val = parseFloat(cargaForm.toneladasReal.replace(',', '.'));
+                          setCargaForm((prev) => ({
+                            ...prev,
+                            unidadePeso: 'kg',
+                            toneladasReal:
+                              !isNaN(val) && val > 0
+                                ? String(Math.round(val * 1000 * 100) / 100)
+                                : prev.toneladasReal,
+                          }));
+                        }}
+                        className={`px-1.5 py-0.5 rounded transition-colors ${
+                          cargaForm.unidadePeso === 'kg'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        kg
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (cargaForm.unidadePeso === 't') return;
+                          const val = parseFloat(cargaForm.toneladasReal.replace(',', '.'));
+                          setCargaForm((prev) => ({
+                            ...prev,
+                            unidadePeso: 't',
+                            toneladasReal:
+                              !isNaN(val) && val > 0
+                                ? String(Math.round((val / 1000) * 10000) / 10000)
+                                : prev.toneladasReal,
+                          }));
+                        }}
+                        className={`px-1.5 py-0.5 rounded transition-colors ${
+                          cargaForm.unidadePeso === 't'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        ton
+                      </button>
+                    </div>
+                  </div>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     value={cargaForm.toneladasReal}
                     onChange={(e) =>
                       setCargaForm({ ...cargaForm, toneladasReal: e.target.value })
                     }
-                    placeholder="Ex: 11.5"
+                    placeholder={
+                      cargaForm.unidadePeso === 'kg'
+                        ? 'Informe o peso em quilos (kg)...'
+                        : 'Informe o peso em toneladas...'
+                    }
                     className="w-full bg-slate-950 border border-emerald-500/50 rounded-lg p-2 text-white font-bold outline-none"
                   />
                 </div>
@@ -2460,7 +2726,7 @@ export function FluxoPedidosCarregamento({
                     step="1"
                     value={cargaForm.sacosReal}
                     onChange={(e) => setCargaForm({ ...cargaForm, sacosReal: e.target.value })}
-                    placeholder="Opcional (Ex: 350)"
+                    placeholder="Opcional: informe a qtd. de sacos..."
                     className="w-full bg-slate-950 border border-sky-500/40 rounded-lg p-2 text-white font-bold outline-none"
                   />
                 </div>
@@ -2535,7 +2801,7 @@ export function FluxoPedidosCarregamento({
                               nov[idx].descricao = e.target.value;
                               setCargaForm({ ...cargaForm, custosExtras: nov });
                             }}
-                            placeholder="Descrição (Ex: Chapa, Lona...)"
+                            placeholder="Descreva o custo extra..."
                             className="flex-1 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-white text-[11px] outline-none"
                           />
                           <button
@@ -2596,7 +2862,7 @@ export function FluxoPedidosCarregamento({
                     onChange={(e) =>
                       setCargaForm({ ...cargaForm, nomeFuncionario: e.target.value })
                     }
-                    placeholder="Digite o nome do funcionário (Ex: Carlos, João...)"
+                    placeholder="Digite o nome do funcionário..."
                     className="w-full bg-slate-900 border border-amber-500/50 rounded-xl p-2 text-white font-bold text-xs outline-none focus:border-amber-400"
                   />
                   {funcionarios.length > 0 && (
@@ -2631,7 +2897,7 @@ export function FluxoPedidosCarregamento({
                     onChange={(e) =>
                       setCargaForm({ ...cargaForm, observacaoCarga: e.target.value })
                     }
-                    placeholder="Ex: Carga coberta com lona nova, entregue na fazenda sede..."
+                    placeholder="Adicione observações sobre o carregamento..."
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white text-xs outline-none resize-none focus:border-amber-500"
                   />
                 </div>
@@ -2749,6 +3015,81 @@ export function FluxoPedidosCarregamento({
               alt="Caminhão carregado"
               className="w-full max-h-[75dvh] object-contain rounded-xl bg-black"
             />
+          </div>
+        </div>
+      )}
+
+      {modalReabrirPedido && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3"
+          onClick={() => setModalReabrirPedido(null)}
+        >
+          <div
+            className="bg-slate-900 border border-sky-500/50 rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-extrabold text-white flex items-center gap-1.5">
+                  ↩️ Reabrir Pedido Concluído
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Cliente: <strong className="text-slate-200">{modalReabrirPedido.nome_cliente}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalReabrirPedido(null)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-300 block">
+                Motivo da reabertura <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                ref={reaberturaTextareaRef}
+                rows={3}
+                value={motivoReabertura}
+                onChange={(e) => {
+                  setMotivoReabertura(e.target.value);
+                  if (erroReabertura) setErroReabertura('');
+                }}
+                placeholder="Descreva o motivo da reabertura deste pedido..."
+                className={`w-full bg-slate-950 border rounded-xl p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none resize-none transition-all ${
+                  erroReabertura
+                    ? 'border-red-500 ring-2 ring-red-500/40 bg-red-950/20'
+                    : 'border-slate-700 focus:border-sky-500'
+                }`}
+                autoFocus
+              />
+              {erroReabertura && (
+                <p className="text-[11px] text-red-400 font-semibold">{erroReabertura}</p>
+              )}
+              <p className="text-[10px] text-slate-500">
+                Esse motivo ficará salvo com data e hora no log de registros do pedido.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setModalReabrirPedido(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmarReaberturaPedido}
+                className="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow"
+              >
+                Confirmar Reabertura
+              </button>
+            </div>
           </div>
         </div>
       )}

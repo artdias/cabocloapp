@@ -91,6 +91,11 @@ export interface ItemVendaPedido {
   subtotal: number;
 }
 
+export interface LogReaberturaPedido {
+  data: string;
+  motivo: string;
+}
+
 export interface Pedido {
   id?: string;
   contato_id?: string | null;
@@ -127,6 +132,7 @@ export interface Pedido {
   data_confirmacao_carga?: string | null;
   entrega_confirmada?: boolean | null;
   data_confirmacao_entrega?: string | null;
+  logs_reabertura?: LogReaberturaPedido[] | null;
   status_financeiro: StatusFinanceiro;
   tipo_operacao: 'venda' | 'compra';
   observacao?: string | null;
@@ -394,6 +400,7 @@ export async function salvarPedidoNoBanco(pedido: Pedido): Promise<boolean> {
     data_confirmacao_carga: pedido.data_confirmacao_carga || null,
     entrega_confirmada: pedido.entrega_confirmada ?? false,
     data_confirmacao_entrega: pedido.data_confirmacao_entrega || null,
+    logs_reabertura: pedido.logs_reabertura || null,
   };
 
   const payload = {
@@ -535,6 +542,7 @@ export function parsePedidosDoBanco(rows: any[]): Pedido[] {
       entrega_confirmada: meta.entrega_confirmada ?? anterior?.entrega_confirmada ?? false,
       data_confirmacao_entrega:
         meta.data_confirmacao_entrega ?? anterior?.data_confirmacao_entrega ?? null,
+      logs_reabertura: meta.logs_reabertura ?? anterior?.logs_reabertura ?? null,
       status_financeiro: row.status_financeiro || 'pendente',
       tipo_operacao: row.tipo_operacao || 'venda',
       observacao: cleanObs,
