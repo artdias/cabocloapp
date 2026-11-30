@@ -29,6 +29,7 @@ import {
   salvarLembretesEstadoNoBanco,
   carregarLembretesEstadoDoBanco,
   formatarDataBR,
+  formatarDataHoraBR,
 } from '@/lib/supabase';
 import {
   SeletorAlfineteMapa,
@@ -442,6 +443,26 @@ export default function CabocloAgroCRM() {
   const [rascunhos, setRascunhos] = useState<RascunhoVoz[]>([]);
   const [isRascunhosModalOpen, setIsRascunhosModalOpen] = useState<boolean>(false);
 
+  // Lixeira com recuperação de até 30 dias
+  interface ItemLixeira {
+    lixeiraId: string;
+    tipo: 'contato' | 'pedido' | 'estoque' | 'pivo';
+    titulo: string;
+    subtitulo?: string;
+    excluidoEm: string;
+    dados: Contato | Pedido | ItemEstoque | PivoIrrigacao;
+  }
+  const TRINTA_DIAS_MS = 30 * 24 * 60 * 60 * 1000;
+  const filtrarLixeiraValida = (lista: ItemLixeira[]): ItemLixeira[] => {
+    const agora = Date.now();
+    return lista.filter((it) => {
+      const ts = new Date(it.excluidoEm).getTime();
+      return !isNaN(ts) && agora - ts <= TRINTA_DIAS_MS;
+    });
+  };
+  const [lixeira, setLixeira] = useState<ItemLixeira[]>([]);
+  const [isLixeiraModalOpen, setIsLixeiraModalOpen] = useState<boolean>(false);
+
   // Controle de Edição de Registro Existente
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingEstoqueId, setEditingEstoqueId] = useState<string | null>(null);
@@ -580,6 +601,21 @@ export default function CabocloAgroCRM() {
       if (salvos) {
         try {
           setRascunhos(JSON.parse(salvos));
+        } catch (e) {}
+      }
+
+      // Carrega e limpa itens expirados (> 30 dias) da Lixeira
+      const salvosLixeira = localStorage.getItem('caboclo_lixeira');
+      if (salvosLixeira) {
+        try {
+          const parsedLixeira = JSON.parse(salvosLixeira);
+          if (Array.isArray(parsedLixeira)) {
+            const validos = filtrarLixeiraValida(parsedLixeira);
+            setLixeira(validos);
+            if (validos.length !== parsedLixeira.length) {
+              localStorage.setItem('caboclo_lixeira', JSON.stringify(validos));
+            }
+          }
         } catch (e) {}
       }
 
@@ -983,19 +1019,127 @@ export default function CabocloAgroCRM() {
     setIsManualModalOpen(true);
   };
 
-  // Excluir Cadastro
+  const moverParaLixeira = (item: Omit<ItemLixeira, 'lixeiraId' | 'excluidoEm'>) => {
+    const novoItem: ItemLixeira = {
+      ...item,
+      lixeiraId: `lix-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      excluidoEm: new Date().toISOString(),
+    };
+    const novaLixeira = filtrarLixeiraValida([novoItem, ...lixeira]);
+    setLixeira(novaLixeira);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('caboclo_lixeira', JSON.stringify(novaLixeira));
+    }
+  };
+
+  const excluirDefinitivoLixeira = (lixeiraId: string) => {
+    const novaLixeira = lixeira.filter((i) => i.lixeiraId !== lixeiraId);
+    setLixeira(novaLixeira);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('caboclo_lixeira', JSON.stringify(novaLixeira));
+    }
+  };
+
+  const esvaziarLixeira = () => {
+    if (!confirm('Deseja esvaziar a lixeira permanentemente? Essa ação não pode ser desfeita.')) return;
+    setLixeira([]);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('caboclo_lixeira', JSON.stringify([]));
+    }
+  };
+
+  const restaurarDaLixeira = async (item: ItemLixeira) => {
+    if (salvandoRef.current) return;
+    salvandoRef.current = true;
+    try {
+      if (item.tipo === 'contato') {
+        const contatoRest = item.dados as Contato;
+        const jaExiste = contatos.some((c) => c.id === contatoRest.id);
+        const novaLista = jaExiste ? contatos : [contatoRest, ...contatos];
+        setContatos(novaLista);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('caboclo_contatos', JSON.stringify(novaLista));
+        }
+        await salvarContatoNoBanco(contatoRest);
+      } else if (item.tipo === 'pedido') {
+        const pedidoRest = item.dados as Pedido;
+        const jaExiste = pedidos.some((p) => p.id === pedidoRest.id);
+        const novaLista = jaExiste ? pedidos : [pedidoRest, ...pedidos];
+        setPedidos(novaLista);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('caboclo_pedidos', JSON.stringify(novaLista));
+        }
+        await salvarPedidoNoBanco(pedidoRest);
+      } else if (item.tipo === 'estoque') {
+        const estRest = item.dados as ItemEstoque;
+        const jaExiste = estoque.some((e) => e.id === estRest.id);
+        const novaLista = jaExiste ? estoque : [...estoque, estRest];
+        setEstoque(novaLista);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('caboclo_estoque', JSON.stringify(novaLista));
+        }
+        await salvarEstoqueNoBanco(novaLista);
+      } else if (item.tipo === 'pivo') {
+        const pivoRest = item.dados as PivoIrrigacao;
+        const jaExiste = pivos.some((pv) => pv.id === pivoRest.id);
+        const novaLista = jaExiste ? pivos : [...pivos, pivoRest];
+        setPivos(novaLista);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('caboclo_pivos', JSON.stringify(novaLista));
+        }
+        await salvarPivosNoBanco(novaLista);
+      }
+
+      excluirDefinitivoLixeira(item.lixeiraId);
+      setStatus('✅ Item restaurado da lixeira com sucesso!');
+      setTimeout(() => setStatus('Pronto para gravar'), 2000);
+    } finally {
+      salvandoRef.current = false;
+    }
+  };
+
+  // Excluir Cadastro (bloqueia se vinculado a qualquer pedido existente; move para Lixeira de 30 dias)
   const excluirContato = async (id: string) => {
-    if (!confirm('Deseja realmente excluir este cadastro?')) return;
+    const contatoAlvo = contatos.find((c) => c.id === id || c.nome === id);
+    const idResolvido = contatoAlvo?.id || id;
+    const idAlvo = DEMO_ID_MAP[idResolvido] || idResolvido;
+
+    const pedidosVinculados = pedidos.filter(
+      (p) =>
+        p.contato_id === idResolvido ||
+        p.contato_id === idAlvo ||
+        (contatoAlvo?.nome && p.nome_cliente === contatoAlvo.nome) ||
+        p.terceiro_id === idResolvido ||
+        p.terceiro_id === idAlvo ||
+        p.funcionario_id === idResolvido ||
+        p.funcionario_id === idAlvo ||
+        (contatoAlvo?.nome && p.nome_funcionario === contatoAlvo.nome)
+    );
+
+    if (pedidosVinculados.length > 0) {
+      setErrorMessage(
+        `🚫 Não é possível excluir "${contatoAlvo?.nome || 'este cadastro'}" porque existem ${pedidosVinculados.length} pedido(s) vinculado(s) a ele.`
+      );
+      return;
+    }
+
+    if (!confirm('Deseja enviar este cadastro para a Lixeira (recuperável por 30 dias)?')) return;
 
     salvandoRef.current = true;
     try {
-      const contatoAlvo = contatos.find((c) => c.id === id || c.nome === id);
-      const idResolvido = contatoAlvo?.id || id;
-      const idAlvo = DEMO_ID_MAP[idResolvido] || idResolvido;
       const novosContatos = contatos.filter(
         (c) => c.id !== id && c.id !== idResolvido && c.id !== idAlvo && c.nome !== id
       );
       setContatos(novosContatos);
+
+      if (contatoAlvo) {
+        moverParaLixeira({
+          tipo: 'contato',
+          titulo: contatoAlvo.nome,
+          subtitulo: contatoAlvo.tipo,
+          dados: contatoAlvo,
+        });
+      }
 
       if (typeof window !== 'undefined') {
         localStorage.setItem('caboclo_contatos', JSON.stringify(novosContatos));
@@ -1488,15 +1632,25 @@ export default function CabocloAgroCRM() {
     }
   };
 
-  // Excluir Pedido
+  // Excluir Pedido (move para Lixeira de 30 dias)
   const excluirPedido = async (id: string) => {
-    if (!confirm('Deseja realmente excluir este pedido?')) return;
+    if (!confirm('Deseja enviar este pedido para a Lixeira (recuperável por 30 dias)?')) return;
 
     salvandoRef.current = true;
     try {
       const idAlvo = DEMO_ID_MAP[id] || id;
+      const pedidoAlvo = pedidos.find((p) => p.id === id || p.id === idAlvo);
       const novaLista = pedidos.filter((p) => p.id !== id && p.id !== idAlvo);
       setPedidos(novaLista);
+
+      if (pedidoAlvo) {
+        moverParaLixeira({
+          tipo: 'pedido',
+          titulo: pedidoAlvo.nome_cliente,
+          subtitulo: `${pedidoAlvo.produto || 'Pedido'} • ${pedidoAlvo.quantidade || ''}`.trim(),
+          dados: pedidoAlvo,
+        });
+      }
 
       if (typeof window !== 'undefined') {
         localStorage.setItem('caboclo_pedidos', JSON.stringify(novaLista));
@@ -1758,14 +1912,24 @@ export default function CabocloAgroCRM() {
     setIsNovoItemEstoqueModalOpen(true);
   };
 
-  // Excluir Item do Estoque
+  // Excluir Item do Estoque (move para Lixeira de 30 dias)
   const excluirItemEstoque = async (id: string) => {
-    if (!confirm('Deseja realmente excluir este produto do estoque?')) return;
+    if (!confirm('Deseja enviar este produto do estoque para a Lixeira (recuperável por 30 dias)?')) return;
 
     salvandoRef.current = true;
     try {
+      const itemAlvo = estoque.find((item) => item.id === id);
       const novaLista = estoque.filter((item) => item.id !== id);
       setEstoque(novaLista);
+
+      if (itemAlvo) {
+        moverParaLixeira({
+          tipo: 'estoque',
+          titulo: itemAlvo.nome,
+          subtitulo: `${itemAlvo.quantidade_disponivel} ${itemAlvo.unidade_medida}`,
+          dados: itemAlvo,
+        });
+      }
 
       if (typeof window !== 'undefined') {
         localStorage.setItem('caboclo_estoque', JSON.stringify(novaLista));
@@ -2002,11 +2166,20 @@ export default function CabocloAgroCRM() {
   };
 
   const excluirPivo = async (id: string) => {
-    if (!confirm('Deseja realmente excluir este pivô?')) return;
+    if (!confirm('Deseja enviar este pivô para a Lixeira (recuperável por 30 dias)?')) return;
     salvandoRef.current = true;
     try {
+      const pivoAlvo = pivos.find((p) => p.id === id);
       const novaLista = pivos.filter((p) => p.id !== id);
       setPivos(novaLista);
+      if (pivoAlvo) {
+        moverParaLixeira({
+          tipo: 'pivo',
+          titulo: pivoAlvo.nome,
+          subtitulo: pivoAlvo.cultura_atual || pivoAlvo.area_hectares || 'Pivô',
+          dados: pivoAlvo,
+        });
+      }
       if (typeof window !== 'undefined') {
         localStorage.setItem('caboclo_pivos', JSON.stringify(novaLista));
       }
@@ -2508,6 +2681,30 @@ export default function CabocloAgroCRM() {
               {rascunhos.length > 0 && (
                 <span className="bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ml-0.5">
                   {rascunhos.length}
+                </span>
+              )}
+            </button>
+
+            {/* BOTÃO LIXEIRA (RECUPERAÇÃO EM 30 DIAS) */}
+            <button
+              onClick={() => {
+                const validos = filtrarLixeiraValida(lixeira);
+                if (validos.length !== lixeira.length) {
+                  setLixeira(validos);
+                  if (typeof window !== 'undefined') {
+                    localStorage.setItem('caboclo_lixeira', JSON.stringify(validos));
+                  }
+                }
+                setIsLixeiraModalOpen(true);
+              }}
+              className="relative bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1 transition-all"
+              title="Lixeira (itens recuperáveis por 30 dias)"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Lixeira</span>
+              {lixeira.length > 0 && (
+                <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ml-0.5">
+                  {lixeira.length}
                 </span>
               )}
             </button>
@@ -4584,6 +4781,123 @@ export default function CabocloAgroCRM() {
             >
               Fechar
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DA LIXEIRA (RECUPERAÇÃO DE ITENS EXCLUÍDOS EM ATÉ 30 DIAS) */}
+      {isLixeiraModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setIsLixeiraModalOpen(false)}
+        >
+          <div
+            className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <div className="flex items-center gap-2 text-rose-300 font-bold text-sm">
+                  <Trash2 className="w-5 h-5 text-rose-400" />
+                  <span>Lixeira ({lixeira.length})</span>
+                </div>
+                <p className="text-[10px] text-slate-400 mt-0.5">
+                  Itens excluídos ficam disponíveis para recuperação por até 30 dias.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsLixeiraModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {lixeira.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-xs">
+                A lixeira está vazia.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                {lixeira.map((item) => {
+                  const msRestantes = Math.max(
+                    0,
+                    TRINTA_DIAS_MS - (Date.now() - new Date(item.excluidoEm).getTime())
+                  );
+                  const diasRestantes = Math.ceil(msRestantes / (24 * 60 * 60 * 1000));
+                  const labelTipo =
+                    item.tipo === 'contato'
+                      ? 'Cadastro'
+                      : item.tipo === 'pedido'
+                      ? 'Pedido'
+                      : item.tipo === 'estoque'
+                      ? 'Estoque'
+                      : 'Pivô';
+                  return (
+                    <div
+                      key={item.lixeiraId}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9px] font-extrabold uppercase">
+                              {labelTipo}
+                            </span>
+                            <span className="font-bold text-white text-xs truncate">
+                              {item.titulo}
+                            </span>
+                          </div>
+                          {item.subtitulo && (
+                            <span className="text-[11px] text-slate-400 block mt-0.5">
+                              {item.subtitulo}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-500 font-mono block mt-0.5">
+                            Excluído em {formatarDataHoraBR(item.excluidoEm)} • Expira em {diasRestantes} dia(s)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => excluirDefinitivoLixeira(item.lixeiraId)}
+                          className="text-red-400 hover:text-red-300 p-1 shrink-0"
+                          title="Excluir permanentemente"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => restaurarDaLixeira(item)}
+                        className="w-full bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 py-1.5 rounded-lg text-[11px] font-bold transition-all"
+                      >
+                        ↩️ Restaurar Item
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              {lixeira.length > 0 && (
+                <button
+                  type="button"
+                  onClick={esvaziarLixeira}
+                  className="bg-red-950/60 hover:bg-red-900/60 text-red-300 border border-red-700/50 px-3 py-2 rounded-xl font-semibold text-xs"
+                >
+                  Esvaziar Lixeira
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsLixeiraModalOpen(false)}
+                className="flex-1 bg-slate-800 text-slate-300 py-2 rounded-xl font-semibold text-xs"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
         </div>
       )}
